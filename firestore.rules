@@ -1,0 +1,707 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Connection health check endpoint (non-sensitive single document)
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // --- Primitive Helpers ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // Bootstrapped admin check uses zero DB lookups (safe for list queries)
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'mayelias2000@gmail.com';
+    }
+
+    // Full admin check (for single-doc operations & writes)
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // --- Entity Validation Blueprints ---
+
+    function isValidService(data) {
+      return data.keys().hasAll([
+          'name', 'description', 'category', 'durationMinutes',
+          'basePriceCents', 'includedItems', 'active', 'sortOrder',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'name', 'description', 'category', 'durationMinutes',
+          'basePriceCents', 'imageUrl', 'includedItems', 'active',
+          'sortOrder', 'createdAt', 'updatedAt'
+        ]) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
+        data.description is string && data.description.size() >= 5 && data.description.size() <= 400 &&
+        data.category in ['full_groom', 'bath_brush', 'puppy', 'specialty', 'addon'] &&
+        data.durationMinutes is int && data.durationMinutes >= 5 && data.durationMinutes <= 360 &&
+        data.basePriceCents is int && data.basePriceCents >= 500 && data.basePriceCents <= 100000 &&
+        (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 300)) &&
+        data.includedItems is list && data.includedItems.size() >= 1 && data.includedItems.size() <= 12 &&
+        data.includedItems[0] is string && data.includedItems[0].size() <= 100 &&
+        data.active is bool &&
+        data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 100 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidGroomer(data) {
+      return data.keys().hasAll([
+          'displayName', 'roleTitle', 'specialty', 'bio',
+          'yearsExperience', 'active', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'displayName', 'roleTitle', 'specialty', 'bio',
+          'portraitUrl', 'yearsExperience', 'active',
+          'workingDays', 'dailyTimeSlots', 'blockedDates',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 60 &&
+        data.roleTitle is string && data.roleTitle.size() >= 2 && data.roleTitle.size() <= 80 &&
+        data.specialty is string && data.specialty.size() >= 2 && data.specialty.size() <= 120 &&
+        data.bio is string && data.bio.size() >= 5 && data.bio.size() <= 400 &&
+        (!('portraitUrl' in data) || (data.portraitUrl is string && data.portraitUrl.size() <= 300)) &&
+        data.yearsExperience is int && data.yearsExperience >= 0 && data.yearsExperience <= 60 &&
+        data.active is bool &&
+        (!('workingDays' in data) || (
+          data.workingDays is list && data.workingDays.size() >= 1 && data.workingDays.size() <= 7 &&
+          data.workingDays[0] is int && data.workingDays[0] >= 0 && data.workingDays[0] <= 6
+        )) &&
+        (!('dailyTimeSlots' in data) || (
+          data.dailyTimeSlots is list && data.dailyTimeSlots.size() >= 1 && data.dailyTimeSlots.size() <= 24 &&
+          data.dailyTimeSlots[0] is string && data.dailyTimeSlots[0].size() == 5 &&
+          data.dailyTimeSlots[0].matches('^[0-9]{2}:[0-9]{2}$')
+        )) &&
+        (!('blockedDates' in data) || (
+          data.blockedDates is list && data.blockedDates.size() <= 60 &&
+          (data.blockedDates.size() == 0 || (
+            data.blockedDates[0] is string &&
+            data.blockedDates[0].size() == 10 &&
+            data.blockedDates[0].matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+          ))
+        )) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCustomer(data) {
+      return data.keys().hasAll([
+          'ownerUid', 'fullName', 'email', 'phone', 'address',
+          'emergencyContact', 'preferredGroomerId', 'notes',
+          'createdByRole', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid', 'fullName', 'email', 'phone', 'address',
+          'emergencyContact', 'preferredGroomerId', 'notes',
+          'internalNotes', 'loyaltyPoints', 'createdByRole', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerUid) &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 80 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+        data.phone is string && data.phone.size() >= 5 && data.phone.size() <= 30 &&
+        data.address is string && data.address.size() <= 200 &&
+        data.emergencyContact is string && data.emergencyContact.size() <= 120 &&
+        data.preferredGroomerId is string && data.preferredGroomerId.size() <= 128 &&
+        data.notes is string && data.notes.size() <= 600 &&
+        (!('internalNotes' in data) || (data.internalNotes is string && data.internalNotes.size() <= 600)) &&
+        (!('loyaltyPoints' in data) || (data.loyaltyPoints is int && data.loyaltyPoints >= 0 && data.loyaltyPoints <= 1000000)) &&
+        data.createdByRole in ['customer', 'admin'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDog(data) {
+      return data.keys().hasAll([
+          'customerId', 'ownerUid', 'name', 'breed', 'ageYears',
+          'weightLbs', 'sizeTier', 'coatType', 'temperament',
+          'rabiesVaccinated', 'vaccinationExpiry', 'allergies',
+          'groomingNotes', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'customerId', 'ownerUid', 'name', 'breed', 'ageYears',
+          'weightLbs', 'sizeTier', 'coatType', 'temperament',
+          'rabiesVaccinated', 'vaccinationExpiry', 'coatColor',
+          'characteristics', 'allergies', 'groomingNotes',
+          'groomingIntervalWeeks', 'nextGroomingDueDate',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.customerId) &&
+        isValidId(data.ownerUid) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+        data.breed is string && data.breed.size() >= 2 && data.breed.size() <= 80 &&
+        (data.ageYears is int || data.ageYears is float) && data.ageYears >= 0 && data.ageYears <= 30 &&
+        (data.weightLbs is int || data.weightLbs is float) && data.weightLbs >= 1 && data.weightLbs <= 250 &&
+        data.sizeTier in ['small', 'medium', 'large', 'xl'] &&
+        data.coatType in ['short', 'double', 'curly', 'silky', 'wire'] &&
+        data.temperament in ['calm', 'nervous', 'energetic', 'reactive'] &&
+        data.rabiesVaccinated is bool &&
+        data.vaccinationExpiry is string && data.vaccinationExpiry.size() <= 20 &&
+        (!('coatColor' in data) || (data.coatColor is string && data.coatColor.size() <= 50)) &&
+        (!('characteristics' in data) || (
+          data.characteristics is list &&
+          data.characteristics.size() <= 15 &&
+          (data.characteristics.size() == 0 || (data.characteristics[0] is string && data.characteristics[0].size() <= 60))
+        )) &&
+        data.allergies is string && data.allergies.size() <= 240 &&
+        data.groomingNotes is string && data.groomingNotes.size() <= 600 &&
+        (!('groomingIntervalWeeks' in data) || (data.groomingIntervalWeeks is int && data.groomingIntervalWeeks >= 1 && data.groomingIntervalWeeks <= 52)) &&
+        (!('nextGroomingDueDate' in data) || (data.nextGroomingDueDate is string && (data.nextGroomingDueDate == '' || (data.nextGroomingDueDate.size() == 10 && data.nextGroomingDueDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'))))) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAppointment(data) {
+      return data.keys().hasAll([
+          'customerId', 'customerName', 'dogId', 'dogName', 'dogBreed',
+          'ownerUid', 'serviceId', 'serviceName', 'groomerId', 'groomerName',
+          'date', 'timeSlot', 'durationMinutes', 'priceCents', 'status',
+          'coatCondition', 'clientNotes', 'groomerNotes', 'slotLockId',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'customerId', 'customerName', 'dogId', 'dogName', 'dogBreed',
+          'ownerUid', 'serviceId', 'serviceName', 'serviceIds', 'serviceNames',
+          'addOnIds', 'addOnNames', 'addOnPriceCents',
+          'groomerId', 'groomerName',
+          'date', 'timeSlot', 'durationMinutes', 'priceCents', 'status',
+          'coatCondition', 'clientNotes', 'groomerNotes', 'slotLockId',
+          'smsReminderEnabled', 'smsReminderSendAt', 'smsReminderStatus',
+          'checkedInAt', 'startedAt', 'checkedOutAt', 'checkInNotes',
+          'rebookWeeks', 'nextDueDate', 'dueReminderSentAt',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.customerId) &&
+        data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 80 &&
+        isValidId(data.dogId) &&
+        data.dogName is string && data.dogName.size() >= 1 && data.dogName.size() <= 60 &&
+        data.dogBreed is string && data.dogBreed.size() >= 2 && data.dogBreed.size() <= 80 &&
+        isValidId(data.ownerUid) &&
+        isValidId(data.serviceId) &&
+        data.serviceName is string && data.serviceName.size() >= 2 && data.serviceName.size() <= 140 &&
+        (!('serviceIds' in data) || (
+          data.serviceIds is list && data.serviceIds.size() >= 1 && data.serviceIds.size() <= 10 &&
+          isValidId(data.serviceIds[0])
+        )) &&
+        (!('serviceNames' in data) || (
+          data.serviceNames is list && data.serviceNames.size() >= 1 && data.serviceNames.size() <= 10 &&
+          data.serviceNames[0] is string && data.serviceNames[0].size() <= 80
+        )) &&
+        (!('addOnIds' in data) || (
+          data.addOnIds is list && data.addOnIds.size() <= 12 &&
+          (data.addOnIds.size() == 0 || isValidId(data.addOnIds[0]))
+        )) &&
+        (!('addOnNames' in data) || (
+          data.addOnNames is list && data.addOnNames.size() <= 12 &&
+          (data.addOnNames.size() == 0 || (data.addOnNames[0] is string && data.addOnNames[0].size() <= 80))
+        )) &&
+        (!('addOnPriceCents' in data) || (data.addOnPriceCents is int && data.addOnPriceCents >= 0 && data.addOnPriceCents <= 100000)) &&
+        isValidId(data.groomerId) &&
+        data.groomerName is string && data.groomerName.size() >= 2 && data.groomerName.size() <= 60 &&
+        data.date is string && data.date.size() == 10 && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.timeSlot is string && data.timeSlot.size() == 5 && data.timeSlot.matches('^[0-9]{2}:[0-9]{2}$') &&
+        data.durationMinutes is int && data.durationMinutes >= 15 && data.durationMinutes <= 480 &&
+        data.priceCents is int && data.priceCents >= 500 && data.priceCents <= 200000 &&
+        data.status in ['pending', 'confirmed', 'in_progress', 'completed', 'cancelled'] &&
+        data.coatCondition in ['well_maintained', 'light_tangling', 'matted'] &&
+        data.clientNotes is string && data.clientNotes.size() <= 500 &&
+        data.groomerNotes is string && data.groomerNotes.size() <= 600 &&
+        isValidId(data.slotLockId) &&
+        (!('smsReminderEnabled' in data) || data.smsReminderEnabled is bool) &&
+        (!('smsReminderSendAt' in data) || (data.smsReminderSendAt is string && data.smsReminderSendAt.size() <= 40)) &&
+        (!('smsReminderStatus' in data) || data.smsReminderStatus in ['scheduled', 'sent', 'cancelled', 'skipped']) &&
+        (!('checkedInAt' in data) || (data.checkedInAt is string && data.checkedInAt.size() <= 40)) &&
+        (!('startedAt' in data) || (data.startedAt is string && data.startedAt.size() <= 40)) &&
+        (!('checkedOutAt' in data) || (data.checkedOutAt is string && data.checkedOutAt.size() <= 40)) &&
+        (!('checkInNotes' in data) || (data.checkInNotes is string && data.checkInNotes.size() <= 300)) &&
+        (!('rebookWeeks' in data) || (data.rebookWeeks is int && data.rebookWeeks >= 1 && data.rebookWeeks <= 52)) &&
+        (!('nextDueDate' in data) || (data.nextDueDate is string && (data.nextDueDate == '' || (data.nextDueDate.size() == 10 && data.nextDueDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'))))) &&
+        (!('dueReminderSentAt' in data) || (data.dueReminderSentAt is string && data.dueReminderSentAt.size() <= 40)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBookedSlot(data) {
+      return data.keys().hasAll(['date', 'timeSlot', 'groomerId', 'appointmentId', 'createdAt']) &&
+        data.keys().hasOnly(['date', 'timeSlot', 'groomerId', 'appointmentId', 'createdAt']) &&
+        data.date is string && data.date.size() == 10 && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.timeSlot is string && data.timeSlot.size() == 5 && data.timeSlot.matches('^[0-9]{2}:[0-9]{2}$') &&
+        isValidId(data.groomerId) &&
+        isValidId(data.appointmentId) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidStudioOptions(data) {
+      return data.keys().hasAll(['breeds', 'coatColors', 'characteristics', 'updatedAt']) &&
+        data.keys().hasOnly(['breeds', 'coatColors', 'characteristics', 'googleBusinessReviewUrl', 'workingHours', 'smsReminderTemplate', 'updatedAt']) &&
+        data.breeds is list && data.breeds.size() >= 1 && data.breeds.size() <= 100 &&
+        data.breeds[0] is string && data.breeds[0].size() <= 80 &&
+        data.coatColors is list && data.coatColors.size() >= 1 && data.coatColors.size() <= 60 &&
+        data.coatColors[0] is string && data.coatColors[0].size() <= 50 &&
+        data.characteristics is list && data.characteristics.size() >= 1 && data.characteristics.size() <= 60 &&
+        data.characteristics[0] is string && data.characteristics[0].size() <= 60 &&
+        (!('googleBusinessReviewUrl' in data) || (
+          data.googleBusinessReviewUrl is string &&
+          data.googleBusinessReviewUrl.size() <= 300 &&
+          (data.googleBusinessReviewUrl == '' || data.googleBusinessReviewUrl.matches('^https?://.*'))
+        )) &&
+        (!('smsReminderTemplate' in data) || (
+          data.smsReminderTemplate is string &&
+          data.smsReminderTemplate.size() <= 500
+        )) &&
+        (!('workingHours' in data) || (
+          data.workingHours is map &&
+          data.workingHours.keys().hasAll(['openDays', 'openTime', 'closeTime', 'slotIntervalMinutes', 'defaultTimeSlots']) &&
+          data.workingHours.keys().hasOnly(['openDays', 'openTime', 'closeTime', 'slotIntervalMinutes', 'defaultTimeSlots']) &&
+          data.workingHours.openDays is list && data.workingHours.openDays.size() >= 1 && data.workingHours.openDays.size() <= 7 &&
+          data.workingHours.openDays[0] is int && data.workingHours.openDays[0] >= 0 && data.workingHours.openDays[0] <= 6 &&
+          data.workingHours.openTime is string && data.workingHours.openTime.size() == 5 && data.workingHours.openTime.matches('^[0-9]{2}:[0-9]{2}$') &&
+          data.workingHours.closeTime is string && data.workingHours.closeTime.size() == 5 && data.workingHours.closeTime.matches('^[0-9]{2}:[0-9]{2}$') &&
+          data.workingHours.slotIntervalMinutes is int && data.workingHours.slotIntervalMinutes >= 30 && data.workingHours.slotIntervalMinutes <= 240 &&
+          data.workingHours.defaultTimeSlots is list && data.workingHours.defaultTimeSlots.size() >= 1 && data.workingHours.defaultTimeSlots.size() <= 24 &&
+          data.workingHours.defaultTimeSlots[0] is string && data.workingHours.defaultTimeSlots[0].size() == 5 && data.workingHours.defaultTimeSlots[0].matches('^[0-9]{2}:[0-9]{2}$')
+        )) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidReminder(data) {
+      return data.keys().hasAll([
+          'appointmentId', 'customerId', 'customerName', 'customerEmail',
+          'customerPhone', 'dogName', 'appointmentDate', 'appointmentTime',
+          'channel', 'message', 'sentByUid', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'appointmentId', 'customerId', 'customerName', 'customerEmail',
+          'customerPhone', 'dogName', 'appointmentDate', 'appointmentTime',
+          'channel', 'message', 'sentByUid', 'createdAt'
+        ]) &&
+        isValidId(data.appointmentId) &&
+        isValidId(data.customerId) &&
+        data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 80 &&
+        data.customerEmail is string && data.customerEmail.size() <= 120 &&
+        data.customerPhone is string && data.customerPhone.size() <= 30 &&
+        data.dogName is string && data.dogName.size() >= 1 && data.dogName.size() <= 60 &&
+        data.appointmentDate is string && data.appointmentDate.size() == 10 && data.appointmentDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.appointmentTime is string && data.appointmentTime.size() == 5 && data.appointmentTime.matches('^[0-9]{2}:[0-9]{2}$') &&
+        data.channel in ['email', 'sms', 'copy'] &&
+        data.message is string && data.message.size() >= 5 && data.message.size() <= 600 &&
+        isValidId(data.sentByUid) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSmsTrigger(data) {
+      return data.keys().hasAll([
+          'appointmentId', 'customerId', 'ownerUid', 'customerName',
+          'customerPhone', 'dogName', 'serviceName', 'appointmentDate',
+          'appointmentTime', 'sendAt', 'message', 'status',
+          'deliveryProvider', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'appointmentId', 'customerId', 'ownerUid', 'customerName',
+          'customerPhone', 'dogName', 'serviceName', 'appointmentDate',
+          'appointmentTime', 'sendAt', 'message', 'status',
+          'deliveryProvider', 'sentAt', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.appointmentId) &&
+        isValidId(data.customerId) &&
+        isValidId(data.ownerUid) &&
+        data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 80 &&
+        data.customerPhone is string && data.customerPhone.size() <= 30 &&
+        data.dogName is string && data.dogName.size() >= 1 && data.dogName.size() <= 60 &&
+        data.serviceName is string && data.serviceName.size() >= 2 && data.serviceName.size() <= 140 &&
+        data.appointmentDate is string && data.appointmentDate.size() == 10 && data.appointmentDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.appointmentTime is string && data.appointmentTime.size() == 5 && data.appointmentTime.matches('^[0-9]{2}:[0-9]{2}$') &&
+        data.sendAt is string && data.sendAt.size() >= 10 && data.sendAt.size() <= 40 &&
+        data.message is string && data.message.size() >= 5 && data.message.size() <= 600 &&
+        data.status in ['scheduled', 'sent', 'cancelled', 'failed'] &&
+        data.deliveryProvider in ['twilio', 'sms_link', 'pending'] &&
+        (!('sentAt' in data) || (data.sentAt is string && data.sentAt.size() <= 40)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPhotoUrlOrEmpty(val) {
+      return val is string && val.size() <= 300 && (
+        val == '' || val.matches('^/api/photos/photo_[a-zA-Z0-9_]+\\.(jpg|png|webp)$')
+      );
+    }
+
+    function isValidGroomingPhoto(data) {
+      return data.keys().hasAll([
+          'dogId', 'customerId', 'ownerUid', 'sessionDate', 'caption',
+          'beforePhotoUrl', 'afterPhotoUrl', 'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'dogId', 'customerId', 'ownerUid', 'sessionDate', 'caption',
+          'beforePhotoUrl', 'afterPhotoUrl', 'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.dogId) &&
+        isValidId(data.customerId) &&
+        isValidId(data.ownerUid) &&
+        data.sessionDate is string && data.sessionDate.size() == 10 && data.sessionDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.caption is string && data.caption.size() <= 200 &&
+        isValidPhotoUrlOrEmpty(data.beforePhotoUrl) &&
+        isValidPhotoUrlOrEmpty(data.afterPhotoUrl) &&
+        (data.beforePhotoUrl.size() > 0 || data.afterPhotoUrl.size() > 0) &&
+        isValidId(data.createdByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidInternalReview(data) {
+      return data.keys().hasAll([
+          'appointmentId', 'customerId', 'ownerUid', 'customerName',
+          'dogName', 'groomerId', 'groomerName', 'rating', 'comment',
+          'googleReviewPrompted', 'googleReviewClicked', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'appointmentId', 'customerId', 'ownerUid', 'customerName',
+          'dogName', 'groomerId', 'groomerName', 'rating', 'comment',
+          'googleReviewPrompted', 'googleReviewClicked', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.appointmentId) &&
+        isValidId(data.customerId) &&
+        isValidId(data.ownerUid) &&
+        data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 80 &&
+        data.dogName is string && data.dogName.size() >= 1 && data.dogName.size() <= 60 &&
+        isValidId(data.groomerId) &&
+        data.groomerName is string && data.groomerName.size() >= 2 && data.groomerName.size() <= 60 &&
+        data.rating is int && data.rating >= 1 && data.rating <= 5 &&
+        data.comment is string && data.comment.size() <= 600 &&
+        data.googleReviewPrompted is bool &&
+        data.googleReviewClicked is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['email', 'createdAt']) &&
+        data.keys().hasOnly(['email', 'createdAt']) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+        data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // Public Service Catalog (no PII)
+    match /services/{serviceId} {
+      allow get: if isValidId(serviceId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(serviceId) && isValidService(incoming()) &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(serviceId) && isValidService(incoming()) &&
+        incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(serviceId);
+    }
+
+    // Public Groomer Directory (no PII)
+    match /groomers/{groomerId} {
+      allow get: if isValidId(groomerId);
+      allow list: if true;
+      allow create: if isAdmin() && isValidId(groomerId) && isValidGroomer(incoming()) &&
+        incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(groomerId) && isValidGroomer(incoming()) &&
+        incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(groomerId);
+    }
+
+    // Customer Profiles (PII isolated to ownerUid or Admin)
+    match /customers/{customerId} {
+      allow get: if isSignedIn() && isValidId(customerId) &&
+        (isAdmin() || existing().ownerUid == request.auth.uid);
+      allow list: if isSignedIn() &&
+        (isBootstrappedAdmin() || existing().ownerUid == request.auth.uid);
+      allow create: if isVerifiedUser() && isValidId(customerId) && isValidCustomer(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            incoming().ownerUid == request.auth.uid &&
+            incoming().createdByRole == 'customer' &&
+            (!('internalNotes' in incoming()) || incoming().internalNotes == '') &&
+            (!('loyaltyPoints' in incoming()) || incoming().loyaltyPoints == 0)
+          )
+        );
+      allow update: if isVerifiedUser() && isValidId(customerId) && isValidCustomer(incoming()) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdByRole == existing().createdByRole &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            existing().ownerUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'email', 'phone', 'address',
+              'emergencyContact', 'preferredGroomerId', 'notes', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(customerId) &&
+        (isAdmin() || existing().ownerUid == request.auth.uid);
+    }
+
+    // Dog Profiles (linked to Customer, isolated to ownerUid or Admin)
+    match /dogs/{dogId} {
+      allow get: if isSignedIn() && isValidId(dogId) &&
+        (isAdmin() || existing().ownerUid == request.auth.uid);
+      allow list: if isSignedIn() &&
+        (isBootstrappedAdmin() || existing().ownerUid == request.auth.uid);
+      allow create: if isVerifiedUser() && isValidId(dogId) && isValidDog(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/customers/$(incoming().customerId)) &&
+        get(/databases/$(database)/documents/customers/$(incoming().customerId)).data.ownerUid == incoming().ownerUid &&
+        (isAdmin() || incoming().ownerUid == request.auth.uid);
+      allow update: if isVerifiedUser() && isValidId(dogId) && isValidDog(incoming()) &&
+        incoming().customerId == existing().customerId &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            existing().ownerUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'breed', 'ageYears', 'weightLbs', 'sizeTier',
+              'coatType', 'temperament', 'rabiesVaccinated', 'vaccinationExpiry',
+              'coatColor', 'characteristics', 'allergies', 'groomingNotes',
+              'groomingIntervalWeeks', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(dogId) &&
+        (isAdmin() || existing().ownerUid == request.auth.uid);
+    }
+
+    // Appointments (isolated to ownerUid or Admin, atomic BookedSlot pairing)
+    match /appointments/{appointmentId} {
+      allow get: if isSignedIn() && isValidId(appointmentId) &&
+        (isAdmin() || existing().ownerUid == request.auth.uid);
+      allow list: if isSignedIn() &&
+        (isBootstrappedAdmin() || existing().ownerUid == request.auth.uid);
+      allow create: if isVerifiedUser() && isValidId(appointmentId) && isValidAppointment(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/customers/$(incoming().customerId)) &&
+        exists(/databases/$(database)/documents/dogs/$(incoming().dogId)) &&
+        exists(/databases/$(database)/documents/services/$(incoming().serviceId)) &&
+        exists(/databases/$(database)/documents/groomers/$(incoming().groomerId)) &&
+        get(/databases/$(database)/documents/dogs/$(incoming().dogId)).data.customerId == incoming().customerId &&
+        get(/databases/$(database)/documents/dogs/$(incoming().dogId)).data.ownerUid == incoming().ownerUid &&
+        existsAfter(/databases/$(database)/documents/bookedSlots/$(incoming().slotLockId)) &&
+        (
+          isAdmin() ||
+          (
+            incoming().ownerUid == request.auth.uid &&
+            incoming().status == 'pending' &&
+            incoming().groomerNotes == '' &&
+            !('checkedInAt' in incoming()) &&
+            !('startedAt' in incoming()) &&
+            !('checkedOutAt' in incoming()) &&
+            !('checkInNotes' in incoming()) &&
+            !('rebookWeeks' in incoming()) &&
+            !('nextDueDate' in incoming()) &&
+            !('dueReminderSentAt' in incoming())
+          )
+        );
+      allow update: if isVerifiedUser() && isValidId(appointmentId) && isValidAppointment(incoming()) &&
+        incoming().customerId == existing().customerId &&
+        incoming().dogId == existing().dogId &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            existing().ownerUid == request.auth.uid &&
+            !(existing().status in ['completed', 'cancelled']) &&
+            (
+              // Action: Customer Cancels Appointment
+              (
+                incoming().status == 'cancelled' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'smsReminderStatus', 'updatedAt'])
+              ) ||
+              // Action: Customer Updates Coat/Client Notes while pending
+              (
+                existing().status == 'pending' &&
+                incoming().status == 'pending' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['clientNotes', 'coatCondition', 'updatedAt'])
+              )
+            )
+          )
+        );
+      allow delete: if isAdmin() && isValidId(appointmentId);
+    }
+
+    // BookedSlot Locks (PII-free public availability check, atomic write with Appointment)
+    match /bookedSlots/{slotLockId} {
+      allow get: if isValidId(slotLockId);
+      allow list: if true;
+      allow create: if isVerifiedUser() && isValidId(slotLockId) && isValidBookedSlot(incoming()) &&
+        incoming().createdAt == request.time &&
+        existsAfter(/databases/$(database)/documents/appointments/$(incoming().appointmentId)) &&
+        getAfter(/databases/$(database)/documents/appointments/$(incoming().appointmentId)).data.slotLockId == slotLockId &&
+        (
+          isAdmin() ||
+          getAfter(/databases/$(database)/documents/appointments/$(incoming().appointmentId)).data.ownerUid == request.auth.uid
+        );
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(slotLockId) &&
+        (
+          isAdmin() ||
+          (
+            exists(/databases/$(database)/documents/appointments/$(existing().appointmentId)) &&
+            get(/databases/$(database)/documents/appointments/$(existing().appointmentId)).data.ownerUid == request.auth.uid
+          )
+        );
+    }
+
+    // Studio Options (Breeds, Coat Colors, Dog Characteristics - no PII)
+    match /studioOptions/{optionId} {
+      allow get: if isValidId(optionId);
+      allow list: if true;
+      allow create, update: if isAdmin() && isValidId(optionId) && isValidStudioOptions(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(optionId);
+    }
+
+    // Client Reminders Log (PII-containing, strictly Admin-only)
+    match /reminders/{reminderId} {
+      allow get: if isAdmin() && isValidId(reminderId);
+      allow list: if isBootstrappedAdmin();
+      allow create: if isAdmin() && isValidId(reminderId) && isValidReminder(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().sentByUid == request.auth.uid &&
+        exists(/databases/$(database)/documents/appointments/$(incoming().appointmentId));
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(reminderId);
+    }
+
+    // Automated 24-hour SMS Triggers (isolated to ownerUid or Admin)
+    match /smsTriggers/{triggerId} {
+      allow get: if isSignedIn() && isValidId(triggerId) &&
+        (isAdmin() || existing().ownerUid == request.auth.uid);
+      allow list: if isSignedIn() &&
+        (isBootstrappedAdmin() || existing().ownerUid == request.auth.uid);
+      allow create: if isVerifiedUser() && isValidId(triggerId) && isValidSmsTrigger(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/appointments/$(incoming().appointmentId)) &&
+        (
+          isAdmin() ||
+          (
+            incoming().ownerUid == request.auth.uid &&
+            incoming().status == 'scheduled' &&
+            incoming().deliveryProvider == 'pending'
+          )
+        );
+      allow update: if isVerifiedUser() && isValidId(triggerId) && isValidSmsTrigger(incoming()) &&
+        incoming().appointmentId == existing().appointmentId &&
+        incoming().customerId == existing().customerId &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            existing().ownerUid == request.auth.uid &&
+            incoming().status == 'cancelled' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin() && isValidId(triggerId);
+    }
+
+    // Before/After Dog Grooming Photos (isolated to ownerUid or Admin)
+    match /groomingPhotos/{photoId} {
+      allow get: if isSignedIn() && isValidId(photoId) &&
+        (isAdmin() || existing().ownerUid == request.auth.uid);
+      allow list: if isSignedIn() &&
+        (isBootstrappedAdmin() || existing().ownerUid == request.auth.uid);
+      allow create: if isVerifiedUser() && isValidId(photoId) && isValidGroomingPhoto(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        incoming().createdByUid == request.auth.uid &&
+        exists(/databases/$(database)/documents/dogs/$(incoming().dogId)) &&
+        get(/databases/$(database)/documents/dogs/$(incoming().dogId)).data.customerId == incoming().customerId &&
+        get(/databases/$(database)/documents/dogs/$(incoming().dogId)).data.ownerUid == incoming().ownerUid &&
+        (isAdmin() || incoming().ownerUid == request.auth.uid);
+      allow update: if isVerifiedUser() && isValidId(photoId) && isValidGroomingPhoto(incoming()) &&
+        incoming().dogId == existing().dogId &&
+        incoming().customerId == existing().customerId &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || existing().ownerUid == request.auth.uid);
+      allow delete: if isVerifiedUser() && isValidId(photoId) &&
+        (isAdmin() || existing().ownerUid == request.auth.uid);
+    }
+
+    // Post-Checkout Internal Client Reviews (isolated to ownerUid or Admin)
+    match /reviews/{reviewId} {
+      allow get: if isSignedIn() && isValidId(reviewId) &&
+        (isAdmin() || existing().ownerUid == request.auth.uid);
+      allow list: if isSignedIn() &&
+        (isBootstrappedAdmin() || existing().ownerUid == request.auth.uid);
+      allow create: if isVerifiedUser() && isValidId(reviewId) && isValidInternalReview(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        incoming().googleReviewPrompted == (incoming().rating >= 4) &&
+        exists(/databases/$(database)/documents/appointments/$(incoming().appointmentId)) &&
+        get(/databases/$(database)/documents/appointments/$(incoming().appointmentId)).data.status == 'completed' &&
+        get(/databases/$(database)/documents/appointments/$(incoming().appointmentId)).data.ownerUid == incoming().ownerUid &&
+        (isAdmin() || incoming().ownerUid == request.auth.uid);
+      allow update: if isVerifiedUser() && isValidId(reviewId) && isValidInternalReview(incoming()) &&
+        incoming().appointmentId == existing().appointmentId &&
+        incoming().customerId == existing().customerId &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().groomerId == existing().groomerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().googleReviewPrompted == (incoming().rating >= 4) &&
+        (isAdmin() || existing().ownerUid == request.auth.uid);
+      allow delete: if isAdmin() && isValidId(reviewId);
+    }
+
+    // Admin Users Registry
+    match /admins/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (isBootstrappedAdmin() || request.auth.uid == uid);
+      allow list: if isBootstrappedAdmin();
+      allow create: if isBootstrappedAdmin() && isValidId(uid) && isValidAdminUser(incoming()) &&
+        incoming().createdAt == request.time;
+      allow update: if isBootstrappedAdmin() && isValidId(uid) && isValidAdminUser(incoming()) &&
+        incoming().createdAt == existing().createdAt;
+      allow delete: if isBootstrappedAdmin() && isValidId(uid);
+    }
+  }
+}
